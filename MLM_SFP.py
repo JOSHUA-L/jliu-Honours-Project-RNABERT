@@ -19,7 +19,7 @@ from sklearn.metrics import normalized_mutual_info_score, adjusted_rand_score, c
 import torch.nn.functional as F
 from sklearn.cluster import MiniBatchKMeans, KMeans, AgglomerativeClustering, SpectralClustering 
 import itertools  
-
+import json
 import alignment_C as Aln_C
 
 random.seed(10)
@@ -152,23 +152,118 @@ class TRAIN:
         return model
 
     # make feature vector 
-    def make_feature(self, model, dataloader, seqs):
+    def make_feature(
+        self,
+        model,
+        dataloader,
+        seqs,
+        transcript_metadata):
+
+        start_time = time.time()
+        batch_count = 0
+
         model.eval()
+
         torch.backends.cudnn.benchmark = True
-        batch_size = dataloader.batch_size
+
         encoding = []
-        for batch in dataloader:
-            data, label, seq_len= batch
-            inputs = data.to(self.device)
-            prediction_scores, prediction_scores_ss, encoded_layers =  model(inputs)
-            encoding.append(encoded_layers.cpu().detach().numpy())
-        encoding = np.concatenate(encoding, 0)
 
-        embedding = []
+        with torch.no_grad():
+
+            for batch in dataloader:
+                batch_count += 1
+
+                data, label, seq_len = batch
+
+                inputs = data.to(self.device)
+
+                prediction_scores, \
+                prediction_scores_ss, \
+                encoded_layers = model(inputs)
+
+                encoding.append(
+                    encoded_layers.cpu().detach().numpy()
+                )
+                # if batch_count % 100 == 0:
+                #     elapsed = time.time() - start_time
+
+                #     print(
+                #         f"Embedded {batch_count:,} batches "
+                #         f"({batch_count * dataloader.batch_size:,} windows) "
+                #         f"| elapsed {elapsed:.1f}s",
+                #         flush=True
+                #     )
+
+        encoding = np.concatenate(encoding, axis=0)
+
+        #
+        # mean-pool each WINDOW
+        # exclude padding
+        #
+
+        window_embeddings = []
+
         for e, seq in zip(encoding, seqs):
-            embedding.append(e[:len(seq)].tolist())
 
-        return embedding 
+            valid_tokens = e[:len(seq)]
+
+            pooled = valid_tokens.mean(axis=0)
+
+            window_embeddings.append(pooled)
+
+        #
+        # merge windows back into transcripts
+        #
+
+        transcript_embeddings = []
+
+        offset = 0
+
+        for meta in transcript_metadata:
+
+            n_windows = meta["num_windows"]
+
+            current_windows = window_embeddings[
+                offset:offset+n_windows
+            ]
+
+            #
+            # length-weighted average
+            #
+
+            lengths = []
+
+            for j in range(n_windows):
+
+                lengths.append(
+                    len(
+                        seqs[offset + j]
+                    )
+                )
+
+            lengths = np.array(lengths)
+
+            transcript_embedding = np.average(
+                np.stack(current_windows),
+                axis=0,
+                weights=lengths
+            )
+
+            transcript_embeddings.append({
+                "transcript_name": meta["fasta_id"],
+                "embedding_vector": transcript_embedding.tolist(),
+                "windowed": meta["windowed"],
+                "window_size": meta["window_size"],
+                "num_windows": meta["num_windows"],
+                "original_length": meta["original_length"]
+            })
+            if len(transcript_embeddings) % 1000 == 0:
+                print(f"Processed {len(transcript_embeddings):,}/{len(transcript_metadata):,} transcripts",
+                    flush=True
+                )
+            offset += n_windows
+
+        return transcript_embeddings
 
     def validateOnCompleteTestData(self, test_loader, simirality_matrix):
         # accuracy and rand index
@@ -308,9 +403,18 @@ if args.data_showbase:
     show_base_PCA(features, label.reshape(-1), SS)
 
 if args.data_embedding:
-    seqs, label, test_dl  = data.load_data_EMB(args.data_embedding) 
-    features = train.make_feature(model, test_dl, seqs)
+    seqs, label, test_dl, transcript_metadata = \
+        data.load_data_EMB(
+            args.data_embedding
+    )
+
+    features = train.make_feature(
+        model,
+        test_dl,
+        seqs,
+        transcript_metadata
+    )
     for i, data_set in enumerate(args.embedding_output):
-        with open(data_set, 'w') as f:
+        with open(data_set, 'w') as f:  
             for d in features:
-                f.write(str(d) + '\n')
+                f.write(json.dumps(d) + "\n")

@@ -1,0 +1,17 @@
+numpy==1.26.4
+scipy==1.13.1
+pandas==2.2.3
+scikit-learn==1.6.1
+
+biopython==1.77
+
+attrdict==2.0.1
+six==1.17.0
+tqdm==4.67.1
+
+matplotlib==3.10.0
+Pillow==11.1.0
+
+PyYAML==6.0.2
+
+forgi==2.2.3
